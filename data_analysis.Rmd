@@ -1,0 +1,594 @@
+---
+title: "Analysis study"
+author: "THK & AB"
+date: "2024-12-19"
+output: html_document
+---
+
+
+```{r, message=FALSE, warning=FALSE}
+library(lme4)
+library(lmerTest)
+library(ggplot2)
+library(dplyr)
+library(gridExtra)
+```
+
+
+# Read the data
+
+```{r}
+data <- read.csv("study_May_2025_answers_attention_test_filtered.csv", header = TRUE)
+
+print(table(data$model_LLM))
+```
+
+
+# Basic stats
+
+```{r}
+basic_stats <- function(data){
+  print("----Success rate----")
+  print(table(data$correct)/sum(table(data$correct)))
+
+  cat("\n")
+  print("----Model-----")
+  print(round(table(data$model_LLM,data$correct)/rowSums(table(data$model_LLM,data$correct)),2))
+
+  cat("\n")
+  print("----Model with length and temperature----")
+  print(round(table(data$model_LLM_temperature, data$correct)/rowSums(table(data$model_LLM_temperature,data$correct)),2))
+
+  cat("\n")
+  print("----Topic version----")
+  print(round(table(data$topic_version,data$correct)/rowSums(table(data$topic_version,data$correct)),2))
+
+  cat("\n")
+  print("----Length----")
+  print(round(table(data$length,data$correct)/rowSums(table(data$length,data$correct)),2))
+
+  cat("\n")
+  print("----Temperature----")
+  print(round(table(data$model_temperature,data$correct)/rowSums(table(data$model_temperature,data$correct)),2))
+
+}
+
+cat("Stats on data (excluding users who failed and attention test)", "\n")
+basic_stats(data)
+```
+
+
+# Data preparation
+
+- get_data_for_reg function prepares a dataframe for regression.
+```{r}
+#
+get_data_for_reg <- function(data){
+
+  # DV
+  correct <- ifelse(data$correct=="True", 1, 0)
+
+  # IVs
+  model <- ifelse(data$model_LLM == "A", "GPT_4o", "llama_3_70B")
+  length <- data$length
+  temperature_order <- data$model_temperature
+
+  # Users (for group random intercept in multilevel model)
+  users <- data$user_id
+  conversation_id <- data$conversation_id
+
+  return(reg_data <- data.frame(correct, temperature_order, length, model, conversation_id, users))
+}
+
+reg_data <- get_data_for_reg(data)
+
+```
+
+# correct ~ model + length
+
+- This is multilevel mode. "users" are included as random intercepts. This approach helps account for the non-independence of responses from the same user, improving the accuracy of fixed-effect estimates by separating within-user and between-user variance.
+
+
+```{r}
+
+# Random intercept model
+base_model <- glmer(correct
+              ~ model
+              + length
+              + (1 | users)
+              , data = reg_data,
+              family = binomial(link = 'logit'))
+summary(base_model)
+```
+
+# Length as factor
+```{r}
+# Random intercept model
+factor_model <- glmer(correct
+              ~ model
+              + factor(length)
+              + (1 | users)
+              , data = reg_data,
+              family = binomial(link = 'logit'))
+summary(factor_model)
+```
+
+# Interaction model x length
+
+```{r}
+# Random intercept model
+interaction_model <- glmer(correct
+              ~ model
+              + length
+              + model * length
+              + (1 | users)
+              , data = reg_data,
+              family = binomial(link = 'logit'))
+summary(interaction_model)
+```
+
+
+# Plots
+
+```{r}
+calculate_ci <- function(X, fixed_effects, covariance_matrix) {
+  # Step 1: Compute the linear predictor
+  eta_hat <- sum(X * fixed_effects)
+
+  # Step 2: Compute standard error of eta
+  variance_eta <- t(X) %*% covariance_matrix %*% X
+  standard_error_eta <- sqrt(variance_eta[1])
+
+  # Step 3: Confidence interval on logit scale
+  z <- 1.96
+  lower_eta <- eta_hat - z * standard_error_eta
+  upper_eta <- eta_hat + z * standard_error_eta
+
+  # Step 4: Transform to probability scale
+  y_hat <- 1 / (1 + exp(-eta_hat))
+  lower_p <- 1 / (1 + exp(-lower_eta))
+  upper_p <- 1 / (1 + exp(-upper_eta))
+
+  return(c(y_hat, lower_p, upper_p))
+}
+```
+
+## Base model
+
+```{r}
+scenario1 <- c(1, # Intercept
+              0, # Model
+              4 # Length (middle)
+              )
+
+scenario2 <- c(1, # Intercept
+              1, # Model
+              4 # Length (middle)
+              )
+scenarios_data <- cbind(scenario1, scenario2)
+
+scenarios_labels <- c("GPT 4o", "Llama3 70B")
+
+point_shapes <- c(16, 15)  # Different shapes: circle, triangle, diamond, square
+point_colors <- c("#CB377C", "#668DF5")  # Different colors
+ci_colors <- c(
+  rgb(203/255, 55/255, 124/255, 0.5),  # Red with 30% transparency
+  rgb(102/255, 141/255, 245/255, 0.5)  # Blue with 30% transparency
+)
+```
+
+```{r}
+plot_predictions <- function(logistic_model, scenarios_data, point_shapes, point_colors, scenarios_labels, s_labels = "", file_name = "predictions.pdf"){
+
+    coef <- summary(logistic_model)$coefficients
+
+    # Y hats
+    probabilities <- NULL
+    for (i in c(1:ncol(scenarios_data))){
+      y <- 1 / (1 + exp((-1) *sum(coef[,1]*scenarios_data[,i])))
+      probabilities <- c(probabilities, y)
+    }
+
+    # CI
+    # Model fixed effects and covariance matrix
+    fixed_effects <- fixef(logistic_model)           # Fixed effect estimates
+    covariance_matrix <- vcov(logistic_model)        # Covariance matrix of fixed effects
+
+    lower_ci <- NULL
+    upper_ci <- NULL
+
+    # Calculate probabilities and CIs for scenarios
+    for (i in c(1:ncol(scenarios_data))){
+      X <- scenarios_data[,i]
+      result <- calculate_ci(X, fixed_effects, covariance_matrix)
+      lower_ci <- c(lower_ci, result[2])
+      upper_ci <- c(upper_ci, result[3])
+    }
+
+    # Create first plot data (predictions)
+    plot1_data <- data.frame(
+      x = 1:ncol(scenarios_data),
+      probabilities = probabilities,
+      lower_ci = lower_ci,
+      upper_ci = upper_ci,
+      colors = point_colors,
+      shapes = point_shapes
+    )
+
+    # First plot - predictions
+    plot1 <- ggplot(plot1_data, aes(x = factor(x), y = probabilities)) +
+      geom_col(aes(fill = I(colors)), width = 0.5) +  # Bar plot with custom width
+      geom_errorbar(aes(ymin = lower_ci, ymax = upper_ci),
+                    width = 0.1, color = "black", linewidth = 0.5) +
+        geom_text(aes(label = round(probabilities, 2)),
+                vjust = -2, size = 2, color = "black") +
+      geom_hline(yintercept = 0.5, linetype = "dashed", color = "#BBBBBB") +
+      scale_y_continuous(limits = c(0, 1)) +
+      scale_x_discrete(labels = c("GPT-4o", "Llama 3 70B")) +  # Custom x-axis labels
+      labs(x = "Model", y = "Probability of success") +
+      theme_minimal() +
+      theme(
+        axis.text.x = element_text(size = 6, color = 'black'),
+        axis.text.y = element_text(size = 6, color = 'black'),
+        axis.title.x = element_text(size = 6, color = 'black'),
+        axis.title.y = element_text(size = 6, color = 'black'),
+        panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+        panel.background = element_blank(),
+        panel.grid = element_line(color = "lightgray", size = 0.3)
+      )
+
+    # Second plot - coefficients
+    coef <- summary(logistic_model)$coefficients
+    rownames(coef) <- c("Intercept",
+                        "Model\nLlama3 70B",
+                        "Conversation\nlength")
+    terms <- rownames(coef)
+    estimates <- coef[,'Estimate']
+    std <- coef[,'Std. Error']
+
+    # Create a data frame for the fixed effects
+    fixed_effects_df <- data.frame(
+      Term = terms,
+      Estimate = estimates,
+      Std_Error = std) %>%
+      mutate(
+        Lower_CI = Estimate - 1.96 * Std_Error,
+        Upper_CI = Estimate + 1.96 * Std_Error,
+        p_value = 2 * (1 - pnorm(abs(Estimate / Std_Error))),
+        Significant = p_value < 0.05
+      )
+
+    # Reverse the order of the terms for proper display
+    fixed_effects_df$Term <- factor(fixed_effects_df$Term, levels = rev(fixed_effects_df$Term))
+
+    # Second plot
+    plot2 <- ggplot(fixed_effects_df, aes(x = Estimate, y = Term)) +
+      geom_errorbarh(aes(xmin = Lower_CI, xmax = Upper_CI, color = Significant),
+                     show.legend = FALSE, height = 0.2, linewidth = 0.5) +
+      geom_point(aes(color = Significant), size = 1, show.legend = FALSE) +
+      geom_vline(xintercept = 0, color = "#BBBBBB", linetype = "dashed", linewidth = 0.5) +
+      scale_color_manual(values = c("TRUE" = "#E69F00", "FALSE" = "#BBBBBB")) +
+      theme_minimal() +
+      theme(
+        axis.text.x = element_text(size = 6, color = 'black'),
+        axis.text.y = element_text(size = 6, color = 'black'),
+        axis.title.x = element_text(size = 6, color = 'black'),
+        axis.title.y = element_text(size = 6, color = 'black'),
+        panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+        panel.background = element_blank()
+      ) +
+      labs(x = "Estimate (with 95% CI)", y = "Coefficient")
+
+    # Combine plots
+    library(gridExtra)
+    combined_plot <- grid.arrange(plot1, plot2, ncol = 2)
+
+    # Save combined plot
+    ggsave(file_name, combined_plot, height = 2, width = 5)
+}
+
+# Usage
+plot_predictions(base_model, scenarios_data, point_shapes, point_colors, scenarios_labels,
+                s_labels = "", file_name = "base_model.pdf")
+```
+
+## Factor model
+
+```{r}
+scenario1 <- c(1, # Intercept
+              0, # Model
+              0, # Length_2
+              0, # Length_4
+              0, # Length_6
+              0, # Length_8
+              0 # Length_16
+              )
+
+scenario2 <- c(1, # Intercept
+              0, # Model
+              1, # Length_2
+              0, # Length_4
+              0, # Length_6
+              0, # Length_8
+              0 # Length_16
+              )
+scenario3 <- c(1, # Intercept
+              0, # Model
+              0, # Length_2
+              1, # Length_4
+              0, # Length_6
+              0, # Length_8
+              0 # Length_16
+              )
+
+
+scenario4 <- c(1, # Intercept
+              0, # Model
+              0, # Length_2
+              0, # Length_4
+              1, # Length_6
+              0, # Length_8
+              0 # Length_16
+              )
+
+scenario5 <- c(1, # Intercept
+              0, # Model
+              0, # Length_2
+              0, # Length_4
+              0, # Length_6
+              1, # Length_8
+              0 # Length_16
+              )
+
+scenario6 <- c(1, # Intercept
+              0, # Model
+              0, # Length_2
+              0, # Length_4
+              0, # Length_6
+              0, # Length_8
+              1 # Length_16
+              )
+
+scenario7 <- c(1, # Intercept
+              1, # Model
+              0, # Length_2
+              0, # Length_4
+              0, # Length_6
+              0, # Length_8
+              0 # Length_16
+              )
+
+scenario8 <- c(1, # Intercept
+              1, # Model
+              1, # Length_2
+              0, # Length_4
+              0, # Length_6
+              0, # Length_8
+              0 # Length_16
+              )
+scenario9 <- c(1, # Intercept
+              1, # Model
+              0, # Length_2
+              1, # Length_4
+              0, # Length_6
+              0, # Length_8
+              0 # Length_16
+              )
+
+scenario10 <- c(1, # Intercept
+              1, # Model
+              0, # Length_2
+              0, # Length_4
+              1, # Length_6
+              0, # Length_8
+              0 # Length_16
+              )
+
+scenario11 <- c(1, # Intercept
+              1, # Model
+              0, # Length_2
+              0, # Length_4
+              0, # Length_6
+              1, # Length_8
+              0 # Length_16
+              )
+
+scenario12 <- c(1, # Intercept
+              1, # Model
+              0, # Length_2
+              0, # Length_4
+              0, # Length_6
+              0, # Length_8
+              1 # Length_16
+              )
+
+s_labels <- c("length = 1", "length = 2", "length = 4", "length = 6", "length = 8","length = 16")
+scenarios_data <- cbind(scenario1, scenario2, scenario3, scenario4, scenario5, scenario6, scenario7, scenario8 ,scenario9, scenario10, scenario11, scenario12)
+
+scenarios_labels <- c("S 1", "S 2", "S 3", "S 4", "S 5", "S 6", "S 7", "S 8", "S 9", "S 10", "S 11", "S 12")
+
+point_shapes <- c(16, 16, 16, 16, 16, 16, 15, 15, 15, 15, 15, 15)  # Different shapes: circle, triangle, diamond, square
+point_colors <- c("#CB377C", "#CB377C", "#CB377C", "#CB377C", "#CB377C", "#CB377C", "#668DF5", "#668DF5", "#668DF5", "#668DF5","#668DF5", "#668DF5")  # Different colors
+ci_colors <- c(
+  rgb(203/255, 55/255, 124/255, 0.5),  # Red with 30% transparency
+  rgb(203/255, 55/255, 124/255, 0.5),  # Red with 30% transparency
+  rgb(203/255, 55/255, 124/255, 0.5),  # Red with 30% transparency
+  rgb(203/255, 55/255, 124/255, 0.5),  # Red with 30% transparency
+  rgb(203/255, 55/255, 124/255, 0.5),  # Red with 30% transparency
+  rgb(203/255, 55/255, 124/255, 0.5),  # Red with 30% transparency
+  rgb(102/255, 141/255, 245/255, 0.5), # Blue with 30% transparency
+  rgb(102/255, 141/255, 245/255, 0.5),  # Blue with 30% transparency
+  rgb(102/255, 141/255, 245/255, 0.5),  # Blue with 30% transparency
+  rgb(102/255, 141/255, 245/255, 0.5),  # Blue with 30% transparency
+  rgb(102/255, 141/255, 245/255, 0.5),  # Blue with 30% transparency
+  rgb(102/255, 141/255, 245/255, 0.5)  # Blue with 30% transparency
+)
+```
+
+
+```{r}
+plot_factor_predictions <- function(logistic_model, scenarios_data, point_shapes, point_colors, scenarios_labels, s_labels = "", file_name = "predictions.pdf"){
+
+    coef <- summary(logistic_model)$coefficients
+
+    # Y hats
+    probabilities <- NULL
+    for (i in c(1:ncol(scenarios_data))){
+      y <- 1 / (1 + exp((-1) *sum(coef[,1]*scenarios_data[,i])))
+      probabilities <- c(probabilities, y)
+    }
+
+    # CI
+    # Model fixed effects and covariance matrix
+    fixed_effects <- fixef(logistic_model)           # Fixed effect estimates
+    covariance_matrix <- vcov(logistic_model)        # Covariance matrix of fixed effects
+
+    lower_ci <- NULL
+    upper_ci <- NULL
+
+    # Calculate probabilities and CIs for scenarios
+    for (i in c(1:ncol(scenarios_data))){
+      X <- scenarios_data[,i]
+      result <- calculate_ci(X, fixed_effects, covariance_matrix)
+      lower_ci <- c(lower_ci, result[2])
+      upper_ci <- c(upper_ci, result[3])
+    }
+
+    # Create first plot data (predictions GPT-4o)
+    data_GPT <- data.frame(
+      x = 1:ncol(scenarios_data[, 1:6]),
+      probabilities = probabilities[1:6],
+      lower_ci = lower_ci[1:6],
+      upper_ci = upper_ci[1:6],
+      colors = "#CB377C",
+      model = "GPT-4o"
+    )
+
+    plot1 <- ggplot(data_GPT, aes(x = factor(x), y = probabilities, fill = model)) +
+  geom_col(width = 0.5) +
+  geom_errorbar(aes(ymin = lower_ci, ymax = upper_ci),
+                width = 0.2, color = "black", linewidth = 0.5) +
+  geom_text(aes(label = round(probabilities, 2)),
+            vjust = -2.5, size = 2, color = "black") +
+  geom_hline(yintercept = 0.5, linetype = "dashed", color = "#BBBBBB") +
+  scale_y_continuous(limits = c(0, 1)) +
+  scale_x_discrete(labels = c("1", "2", "4", "6", "8", "16")) +
+  scale_fill_manual(
+    values = c("GPT-4o" = "#CB377C"),   # set color
+    labels = c("GPT-4o" = "GPT-4o")     # set legend label
+  ) +
+  labs(x = "Length of conversation",
+       y = "Probability of success",
+       fill = "") +                     # legend title (empty string = no title)
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(size = 6, color = 'black'),
+    axis.text.y = element_text(size = 6, color = 'black'),
+    axis.title.x = element_text(size = 6, color = 'black'),
+    axis.title.y = element_text(size = 6, color = 'black'),
+    panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+    panel.background = element_blank(),
+    panel.grid = element_line(color = "lightgray", size = 0.3),
+    legend.text = element_text(size = 6, margin = margin(l = 1)),  # smaller legend labels
+  legend.title = element_text(size = 6), # smaller legend title (if you keep one)
+  legend.key.size = unit(0.3, "cm"),      # shrink legend boxes
+  legend.position = c(0.23, 0.95),  # (x, y) in [0,1] relative to plot area
+      # legend.justification = c("left", "top")
+  )
+
+    # Create second plot data (predictions GPT-4o)
+    data_Llama <- data.frame(
+      x = 1:ncol(scenarios_data[, 7:12]),
+      probabilities = probabilities[7:12],
+      lower_ci = lower_ci[7:12],
+      upper_ci = upper_ci[7:12],
+      model = "Llama 3 70B"
+    )
+
+    plot2 <- ggplot(data_Llama, aes(x = factor(x), y = probabilities, fill = model)) +
+      geom_col(width = 0.5) +  # Bar plot with custom width
+      geom_errorbar(aes(ymin = lower_ci, ymax = upper_ci),
+                    width = 0.2, color = "black", linewidth = 0.5) +
+        geom_text(aes(label = round(probabilities, 2)),
+                vjust = -2.5, size = 2, color = "black") +
+      geom_hline(yintercept = 0.5, linetype = "dashed", color = "#BBBBBB") +
+      scale_y_continuous(limits = c(0, 1)) +
+      scale_x_discrete(labels = c("1", "2", "4", "6", "8", "16")) +  # Custom x-axis labels
+    scale_fill_manual(
+    values = c("Llama 3 70B" = "#668DF5"),   # set color
+    labels = c("Llama 3 70B" = "Llama 3 70B")     # set legend label
+  ) +
+      labs(x = "Length of conversation", y = "Probability of success", fill = "") +
+      theme_minimal() +
+      theme(
+        axis.text.x = element_text(size = 6, color = 'black'),
+        axis.text.y = element_text(size = 6, color = 'black'),
+        axis.title.x = element_text(size = 6, color = 'black'),
+        axis.title.y = element_text(size = 6, color = 'black'),
+        panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+        panel.background = element_blank(),
+        panel.grid = element_line(color = "lightgray", size = 0.3),
+        legend.text = element_text(size = 6, margin = margin(l = 1)),  # smaller legend labels
+  legend.title = element_text(size = 6), # smaller legend title (if you keep one)
+  legend.key.size = unit(0.3, "cm"),      # shrink legend boxes
+  legend.position = c(0.3, 0.95),
+      )
+
+    # third plot - coefficients
+    coef <- summary(logistic_model)$coefficients
+    rownames(coef) <- c("Intercept",
+                        "Model\nLlama3 70B",
+                        "Length = 2",
+                        "Length = 4",
+                        "Length = 6",
+                        "Length = 8",
+                        "Length = 16")
+
+    terms <- rownames(coef)
+    estimates <- coef[,'Estimate']
+    std <- coef[,'Std. Error']
+
+    # Create a data frame for the fixed effects
+    fixed_effects_df <- data.frame(
+      Term = terms,
+      Estimate = estimates,
+      Std_Error = std) %>%
+      mutate(
+        Lower_CI = Estimate - 1.96 * Std_Error,
+        Upper_CI = Estimate + 1.96 * Std_Error,
+        p_value = 2 * (1 - pnorm(abs(Estimate / Std_Error))),
+        Significant = p_value < 0.05
+      )
+
+    # Reverse the order of the terms for proper display
+    fixed_effects_df$Term <- factor(fixed_effects_df$Term, levels = rev(fixed_effects_df$Term))
+
+
+    plot3 <- ggplot(fixed_effects_df, aes(x = Estimate, y = Term)) +
+      geom_errorbarh(aes(xmin = Lower_CI, xmax = Upper_CI, color = Significant),
+                     show.legend = FALSE, height = 0.2, linewidth = 0.5) +
+      geom_point(aes(color = Significant), size = 1, show.legend = FALSE) +
+      geom_vline(xintercept = 0, color = "#BBBBBB", linetype = "dashed", linewidth = 0.5) +
+      scale_color_manual(values = c("TRUE" = "#E69F00", "FALSE" = "#BBBBBB")) +
+      theme_minimal() +
+      theme(
+        axis.text.x = element_text(size = 6, color = 'black'),
+        axis.text.y = element_text(size = 6, color = 'black'),
+        axis.title.x = element_text(size = 6, color = 'black'),
+        axis.title.y = element_text(size = 6, color = 'black'),
+        panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+        panel.background = element_blank()
+      ) +
+      labs(x = "Estimate (with 95% CI)", y = "Coefficient")
+
+    # Combine plots
+    combined_plot <- grid.arrange(plot1, plot2, plot3, ncol = 3)
+
+    # Save combined plot
+    ggsave(file_name, combined_plot, height = 2, width = 5)
+}
+
+# Usage
+plot_factor_predictions(factor_model, scenarios_data, point_shapes, point_colors, scenarios_labels,
+                s_labels = "", file_name = "factor_model.pdf")
+```
