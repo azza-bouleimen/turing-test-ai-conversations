@@ -19,7 +19,6 @@ library(gridExtra)
 
 ```{r}
 data <- read.csv("study_May_2025_answers_attention_test_filtered.csv", header = TRUE)
-
 print(table(data$model_LLM))
 ```
 
@@ -95,8 +94,8 @@ reg_data <- get_data_for_reg(data)
 base_model <- glmer(correct
               ~ model
               + length
-              + (1 | users)
-              , data = reg_data,
+              + (1 | users), 
+              data = reg_data,
               family = binomial(link = 'logit'))
 summary(base_model)
 ```
@@ -127,6 +126,30 @@ interaction_model <- glmer(correct
 summary(interaction_model)
 ```
 
+## Reddit experience
+
+```{r}
+# cross table
+print(table(data$reddit_usage))
+print(table(data$reddit_usage,data$correct))
+print(round(table(data$reddit_usage,data$correct)/rowSums(table(data$reddit_usage,data$correct)),2))
+```
+```{r}
+reg_data$familiar_with_reddit <- ifelse((data$reddit_usage == "Never") | (data$reddit_usage == "Rarely"), 0, 1)
+```
+
+```{r}
+
+# Random intercept model
+base_reddit_model <- glmer(correct
+              ~ model
+              + length
+              + familiar_with_reddit
+              + (1 | users)
+              , data = reg_data,
+              family = binomial(link = 'logit'))
+summary(base_reddit_model)
+```
 
 # Plots
 
@@ -592,3 +615,200 @@ plot_factor_predictions <- function(logistic_model, scenarios_data, point_shapes
 plot_factor_predictions(factor_model, scenarios_data, point_shapes, point_colors, scenarios_labels,
                 s_labels = "", file_name = "factor_model.pdf")
 ```
+
+
+
+### Plot predicted probabilities by scenarios
+
+```{r}
+## Reddit model scenarios
+scenario1 <- c(1,  # Intercept
+               0,  # model = GPT-4o
+               4,  # length
+               0)  # not familiar with reddit
+
+scenario2 <- c(1,  # Intercept
+               0,  # model = GPT-4o
+               4,  # length
+               1)  # familiar with reddit
+
+scenario3 <- c(1,  # Intercept
+               1,  # model = Llama 3 70B
+               4,  # length
+               0)  # not familiar with reddit
+
+scenario4 <- c(1,  # Intercept
+               1,  # model = Llama 3 70B
+               4,  # length
+               1)  # familiar with reddit
+
+scenarios_data_reddit <- cbind(scenario1, scenario2, scenario3, scenario4)
+```
+
+## Familiarity with Reddit
+
+```{r}
+plot_reddit_predictions <- function(logistic_model, scenarios_data, file_name = "reddit_model.pdf") {
+
+  coef <- summary(logistic_model)$coefficients
+
+  # Predicted probabilities
+  probabilities <- NULL
+  for (i in 1:ncol(scenarios_data)) {
+    y <- 1 / (1 + exp((-1) * sum(coef[,1] * scenarios_data[,i])))
+    probabilities <- c(probabilities, y)
+  }
+
+  # Confidence intervals
+  fixed_effects <- fixef(logistic_model)
+  covariance_matrix <- vcov(logistic_model)
+
+  lower_ci <- NULL
+  upper_ci <- NULL
+
+  for (i in 1:ncol(scenarios_data)) {
+    X <- scenarios_data[, i]
+    result <- calculate_ci(X, fixed_effects, covariance_matrix)
+    lower_ci <- c(lower_ci, result[2])
+    upper_ci <- c(upper_ci, result[3])
+  }
+
+  # -------------------
+  # Plot 1: GPT-4o
+  # -------------------
+  data_GPT <- data.frame(
+    x = c("Not familiar", "Familiar"),
+    probabilities = probabilities[1:2],
+    lower_ci = lower_ci[1:2],
+    upper_ci = upper_ci[1:2],
+    model = "GPT-4o"
+  )
+
+  plot1 <- ggplot(data_GPT, aes(x = x, y = probabilities, fill = model)) +
+    geom_col(width = 0.5) +
+    geom_errorbar(aes(ymin = lower_ci, ymax = upper_ci),
+                  width = 0.2, color = "black", linewidth = 0.5) +
+    geom_text(aes(label = round(probabilities, 2)),
+              vjust = -2.5, size = 2, color = "black") +
+    geom_hline(yintercept = 0.5, linetype = "dashed", color = "#BBBBBB") +
+    scale_y_continuous(limits = c(0, 1)) +
+    scale_fill_manual(values = c("GPT-4o" = "#CB377C")) +
+    labs(x = "Reddit familiarity",
+         y = "Probability of success",
+         fill = "") +
+    theme_minimal() +
+    theme(
+      axis.text.x = element_text(size = 6, color = "black"),
+      axis.text.y = element_text(size = 6, color = "black"),
+      axis.title.x = element_text(size = 6, color = "black"),
+      axis.title.y = element_text(size = 6, color = "black"),
+      panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+      panel.background = element_blank(),
+      panel.grid = element_line(color = "lightgray", size = 0.3),
+      legend.text = element_text(size = 6),
+      legend.title = element_text(size = 6),
+      legend.key.size = unit(0.3, "cm"),
+      legend.position = c(0.25, 0.95)
+    )
+
+  # -------------------
+  # Plot 2: Llama
+  # -------------------
+  data_Llama <- data.frame(
+    x = c("Not familiar", "Familiar"),
+    probabilities = probabilities[3:4],
+    lower_ci = lower_ci[3:4],
+    upper_ci = upper_ci[3:4],
+    model = "Llama 3 70B"
+  )
+
+  plot2 <- ggplot(data_Llama, aes(x = x, y = probabilities, fill = model)) +
+    geom_col(width = 0.5) +
+    geom_errorbar(aes(ymin = lower_ci, ymax = upper_ci),
+                  width = 0.2, color = "black", linewidth = 0.5) +
+    geom_text(aes(label = round(probabilities, 2)),
+              vjust = -2.5, size = 2, color = "black") +
+    geom_hline(yintercept = 0.5, linetype = "dashed", color = "#BBBBBB") +
+    scale_y_continuous(limits = c(0, 1)) +
+    scale_fill_manual(values = c("Llama 3 70B" = "#668DF5")) +
+    labs(x = "Reddit familiarity",
+         y = "Probability of success",
+         fill = "") +
+    theme_minimal() +
+    theme(
+      axis.text.x = element_text(size = 6, color = "black"),
+      axis.text.y = element_text(size = 6, color = "black"),
+      axis.title.x = element_text(size = 6, color = "black"),
+      axis.title.y = element_text(size = 6, color = "black"),
+      panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+      panel.background = element_blank(),
+      panel.grid = element_line(color = "lightgray", size = 0.3),
+      legend.text = element_text(size = 6),
+      legend.title = element_text(size = 6),
+      legend.key.size = unit(0.3, "cm"),
+      legend.position = c(0.30, 0.95)
+    )
+
+  # -------------------
+  # Plot 3: coefficients
+  # -------------------
+  coef <- summary(logistic_model)$coefficients
+  rownames(coef) <- c("Intercept",
+                      "Model\nLlama 3 70B",
+                      "Conversation\nlength",
+                      "Familiar with\nReddit")
+
+  terms <- rownames(coef)
+  estimates <- coef[, "Estimate"]
+  std <- coef[, "Std. Error"]
+
+  fixed_effects_df <- data.frame(
+    Term = terms,
+    Estimate = estimates,
+    Std_Error = std
+  ) %>%
+    mutate(
+      Lower_CI = Estimate - 1.96 * Std_Error,
+      Upper_CI = Estimate + 1.96 * Std_Error,
+      p_value = 2 * (1 - pnorm(abs(Estimate / Std_Error))),
+      Significant = p_value < 0.05
+    )
+
+  fixed_effects_df$Term <- factor(fixed_effects_df$Term,
+                                  levels = rev(fixed_effects_df$Term))
+
+  plot3 <- ggplot(fixed_effects_df, aes(x = Estimate, y = Term)) +
+    geom_errorbarh(aes(xmin = Lower_CI, xmax = Upper_CI, color = Significant),
+                   show.legend = FALSE, height = 0.2, linewidth = 0.5) +
+    geom_point(aes(color = Significant), size = 1, show.legend = FALSE) +
+    geom_vline(xintercept = 0, color = "#BBBBBB", linetype = "dashed", linewidth = 0.5) +
+    scale_color_manual(values = c("TRUE" = "#E69F00", "FALSE" = "#BBBBBB")) +
+    theme_minimal() +
+    theme(
+      axis.text.x = element_text(size = 6, color = "black"),
+      axis.text.y = element_text(size = 6, color = "black"),
+      axis.title.x = element_text(size = 6, color = "black"),
+      axis.title.y = element_text(size = 6, color = "black"),
+      panel.border = element_rect(color = "black", fill = NA, size = 0.5),
+      panel.background = element_blank()
+    ) +
+    labs(x = "Estimate (with 95% CI)", y = "Coefficient")
+
+  combined_plot <- grid.arrange(plot1, plot2, plot3, ncol = 3)
+  ggsave(file_name, combined_plot, height = 2, width = 6.5)
+}
+
+```
+
+```{r}
+
+plot_reddit_predictions(
+  base_reddit_model,
+  scenarios_data_reddit,
+  file_name = "base_reddit_model.pdf"
+)
+
+```
+
+
+
