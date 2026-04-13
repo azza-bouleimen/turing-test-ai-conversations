@@ -100,6 +100,18 @@ base_model <- glmer(correct
 summary(base_model)
 ```
 
+## Robustness check
+```{r}
+base_model_check <- glmer(correct
+                          ~ model
+                          + length
+                          + (1 | users)
+                          + (1 | conversation_id),
+                          data = reg_data,
+                          family = binomial(link = 'logit'))
+summary(base_model_check)
+```
+
 # Length as factor
 ```{r}
 # Random intercept model
